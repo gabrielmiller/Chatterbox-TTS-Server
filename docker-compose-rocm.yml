@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile.rocm
     ports:
-      - "${PORT:-8004}:8004"
+      - "${PORT:-8000}:8000"
     volumes:
       # Mount local config file for persistence
       - ./config.yaml:/app/config.yaml
@@ -16,6 +16,8 @@ services:
       - ./outputs:/app/outputs
       - ./logs:/app/logs
       - hf_cache:/app/hf_cache
+      # - ./infra/certs:/app/certs
+      - /etc/letsencrypt/:/etc/letsencrypt/
 
     # --- ROCm GPU Access ---
     # Standard ROCm device access - required for AMD GPU acceleration

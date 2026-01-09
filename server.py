@@ -27,6 +27,8 @@ from fastapi import (
     UploadFile,
     Form,
     BackgroundTasks,
+    Depends,
+    status
 )
 from fastapi.responses import (
     HTMLResponse,
@@ -37,6 +39,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 # --- Internal Project Imports ---
 from config import (
@@ -176,6 +179,27 @@ async def lifespan(app: FastAPI):
         logger.info("TTS Server: Application shutdown sequence initiated...")
         logger.info("TTS Server: Application shutdown complete.")
 
+# --- Basic Auth ---
+security = HTTPBasic()
+
+# Fill in basic auth user & password
+users = {
+    "YOUR_USERNAME": {
+        "password": "YOUR_PASSWORD",
+    }
+}
+
+def verification(creds: HTTPBasicCredentials = Depends(security)):
+    username = creds.username
+    password = creds.password
+    if username in users and password == users[username]["password"]:
+        return True
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Basic"},
+        )
 
 # --- FastAPI Application Instance ---
 app = FastAPI(
@@ -183,6 +207,7 @@ app = FastAPI(
     description="Text-to-Speech server with advanced UI and API capabilities.",
     version="2.0.2",  # Version Bump
     lifespan=lifespan,
+    dependencies=[Depends(security)]
 )
 
 # --- CORS Middleware ---
@@ -250,166 +275,172 @@ templates = Jinja2Templates(directory=str(ui_static_path))
 
 # --- Main UI Route ---
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-async def get_web_ui(request: Request):
+async def get_web_ui(request: Request, Verification = Depends(verification)):
     """Serves the main web interface (index.html)."""
     logger.info("Request received for main UI page ('/').")
-    try:
-        return templates.TemplateResponse("index.html", {"request": request})
-    except Exception as e_render:
-        logger.error(f"Error rendering main UI page: {e_render}", exc_info=True)
-        return HTMLResponse(
-            "<html><body><h1>Internal Server Error</h1><p>Could not load the TTS interface. "
-            "Please check server logs for more details.</p></body></html>",
-            status_code=500,
-        )
+    if Verification:
+        try:
+            return templates.TemplateResponse("index.html", {"request": request})
+        except Exception as e_render:
+            logger.error(f"Error rendering main UI page: {e_render}", exc_info=True)
+            return HTMLResponse(
+                "<html><body><h1>Internal Server Error</h1><p>Could not load the TTS interface. "
+                "Please check server logs for more details.</p></body></html>",
+                status_code=500,
+            )
 
 
 # --- API Endpoint for Initial UI Data ---
 @app.get("/api/ui/initial-data", tags=["UI Helpers"])
-async def get_ui_initial_data():
+async def get_ui_initial_data(Verification = Depends(verification)):
     """
     Provides all necessary initial data for the UI to render,
     including configuration, file lists, and presets.
     """
     logger.info("Request received for /api/ui/initial-data.")
-    try:
-        full_config = get_full_config_for_template()
-        reference_files = utils.get_valid_reference_files()
-        predefined_voices = utils.get_predefined_voices()
-        loaded_presets = []
-        presets_file = ui_static_path / "presets.yaml"
-        if presets_file.exists():
-            with open(presets_file, "r", encoding="utf-8") as f:
-                yaml_content = yaml.safe_load(f)
-                if isinstance(yaml_content, list):
-                    loaded_presets = yaml_content
-                else:
-                    logger.warning(
-                        f"Invalid format in {presets_file}. Expected a list, got {type(yaml_content)}."
-                    )
-        else:
-            logger.info(
-                f"Presets file not found: {presets_file}. No presets will be loaded for initial data."
+    if Verification:
+        try:
+            full_config = get_full_config_for_template()
+            reference_files = utils.get_valid_reference_files()
+            predefined_voices = utils.get_predefined_voices()
+            loaded_presets = []
+            presets_file = ui_static_path / "presets.yaml"
+            if presets_file.exists():
+                with open(presets_file, "r", encoding="utf-8") as f:
+                    yaml_content = yaml.safe_load(f)
+                    if isinstance(yaml_content, list):
+                        loaded_presets = yaml_content
+                    else:
+                        logger.warning(
+                            f"Invalid format in {presets_file}. Expected a list, got {type(yaml_content)}."
+                        )
+            else:
+                logger.info(
+                    f"Presets file not found: {presets_file}. No presets will be loaded for initial data."
+                )
+
+            initial_gen_result_placeholder = {
+                "outputUrl": None,
+                "filename": None,
+                "genTime": None,
+                "submittedVoiceMode": None,
+                "submittedPredefinedVoice": None,
+                "submittedCloneFile": None,
+            }
+
+            return {
+                "config": full_config,
+                "reference_files": reference_files,
+                "predefined_voices": predefined_voices,
+                "presets": loaded_presets,
+                "initial_gen_result": initial_gen_result_placeholder,
+            }
+        except Exception as e:
+            logger.error(f"Error preparing initial UI data for API: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=500, detail="Failed to load initial data for UI."
             )
-
-        initial_gen_result_placeholder = {
-            "outputUrl": None,
-            "filename": None,
-            "genTime": None,
-            "submittedVoiceMode": None,
-            "submittedPredefinedVoice": None,
-            "submittedCloneFile": None,
-        }
-
-        return {
-            "config": full_config,
-            "reference_files": reference_files,
-            "predefined_voices": predefined_voices,
-            "presets": loaded_presets,
-            "initial_gen_result": initial_gen_result_placeholder,
-        }
-    except Exception as e:
-        logger.error(f"Error preparing initial UI data for API: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail="Failed to load initial data for UI."
-        )
 
 
 # --- Configuration Management API Endpoints ---
 @app.post("/save_settings", response_model=UpdateStatusResponse, tags=["Configuration"])
-async def save_settings_endpoint(request: Request):
+async def save_settings_endpoint(request: Request, Verification = Depends(verification)):
     """
     Saves partial configuration updates to the config.yaml file.
     Merges the update with the current configuration.
     """
     logger.info("Request received for /save_settings.")
-    try:
-        partial_update = await request.json()
-        if not isinstance(partial_update, dict):
-            raise ValueError("Request body must be a JSON object for /save_settings.")
-        logger.debug(f"Received partial config data to save: {partial_update}")
+    if Verification:
+        try:
+            partial_update = await request.json()
+            if not isinstance(partial_update, dict):
+                raise ValueError("Request body must be a JSON object for /save_settings.")
+            logger.debug(f"Received partial config data to save: {partial_update}")
 
-        if config_manager.update_and_save(partial_update):
-            restart_needed = any(
-                key in partial_update
-                for key in ["server", "tts_engine", "paths", "model"]
-            )
-            message = "Settings saved successfully."
-            if restart_needed:
-                message += " A server restart may be required for some changes to take full effect."
-            return UpdateStatusResponse(message=message, restart_needed=restart_needed)
-        else:
-            logger.error(
-                "Failed to save configuration via config_manager.update_and_save."
-            )
+            if config_manager.update_and_save(partial_update):
+                restart_needed = any(
+                    key in partial_update
+                    for key in ["server", "tts_engine", "paths", "model"]
+                )
+                message = "Settings saved successfully."
+                if restart_needed:
+                    message += " A server restart may be required for some changes to take full effect."
+                return UpdateStatusResponse(message=message, restart_needed=restart_needed)
+            else:
+                logger.error(
+                    "Failed to save configuration via config_manager.update_and_save."
+                )
+                raise HTTPException(
+                    status_code=500,
+                    detail="Failed to save configuration file due to an internal error.",
+                )
+        except ValueError as ve:
+            logger.error(f"Invalid data format for /save_settings: {ve}")
+            raise HTTPException(status_code=400, detail=f"Invalid request data: {str(ve)}")
+        except Exception as e:
+            logger.error(f"Error processing /save_settings request: {e}", exc_info=True)
             raise HTTPException(
                 status_code=500,
-                detail="Failed to save configuration file due to an internal error.",
+                detail=f"Internal server error during settings save: {str(e)}",
             )
-    except ValueError as ve:
-        logger.error(f"Invalid data format for /save_settings: {ve}")
-        raise HTTPException(status_code=400, detail=f"Invalid request data: {str(ve)}")
-    except Exception as e:
-        logger.error(f"Error processing /save_settings request: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Internal server error during settings save: {str(e)}",
-        )
 
 
 @app.post(
     "/reset_settings", response_model=UpdateStatusResponse, tags=["Configuration"]
 )
-async def reset_settings_endpoint():
+async def reset_settings_endpoint(Verification = Depends(verification)):
     """Resets the configuration in config.yaml back to hardcoded defaults."""
     logger.warning("Request received to reset all configurations to default values.")
-    try:
-        if config_manager.reset_and_save():
-            logger.info("Configuration successfully reset to defaults and saved.")
-            return UpdateStatusResponse(
-                message="Configuration reset to defaults. Please reload the page. A server restart may be beneficial.",
-                restart_needed=True,
-            )
-        else:
-            logger.error("Failed to reset and save configuration via config_manager.")
+    if Verification:
+        try:
+            if config_manager.reset_and_save():
+                logger.info("Configuration successfully reset to defaults and saved.")
+                return UpdateStatusResponse(
+                    message="Configuration reset to defaults. Please reload the page. A server restart may be beneficial.",
+                    restart_needed=True,
+                )
+            else:
+                logger.error("Failed to reset and save configuration via config_manager.")
+                raise HTTPException(
+                    status_code=500, detail="Failed to reset and save configuration file."
+                )
+        except Exception as e:
+            logger.error(f"Error processing /reset_settings request: {e}", exc_info=True)
             raise HTTPException(
-                status_code=500, detail="Failed to reset and save configuration file."
+                status_code=500,
+                detail=f"Internal server error during settings reset: {str(e)}",
             )
-    except Exception as e:
-        logger.error(f"Error processing /reset_settings request: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Internal server error during settings reset: {str(e)}",
-        )
 
 
 @app.post(
     "/restart_server", response_model=UpdateStatusResponse, tags=["Configuration"]
 )
-async def restart_server_endpoint():
+async def restart_server_endpoint(Verification = Depends(verification)):
     """Attempts to trigger a server restart."""
     logger.info("Request received for /restart_server.")
-    message = (
-        "Server restart initiated. If running locally without a process manager, "
-        "you may need to restart manually. For managed environments (Docker, systemd), "
-        "the manager should handle the restart."
-    )
-    logger.warning(message)
-    return UpdateStatusResponse(message=message, restart_needed=True)
+    if Verification:
+        message = (
+            "Server restart initiated. If running locally without a process manager, "
+            "you may need to restart manually. For managed environments (Docker, systemd), "
+            "the manager should handle the restart."
+        )
+        logger.warning(message)
+        return UpdateStatusResponse(message=message, restart_needed=True)
 
 
 # --- UI Helper API Endpoints ---
 @app.get("/get_reference_files", response_model=List[str], tags=["UI Helpers"])
-async def get_reference_files_api():
+async def get_reference_files_api(Verification = Depends(verification)):
     """Returns a list of valid reference audio filenames (.wav, .mp3)."""
     logger.debug("Request for /get_reference_files.")
-    try:
-        return utils.get_valid_reference_files()
-    except Exception as e:
-        logger.error(f"Error getting reference files for API: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500, detail="Failed to retrieve reference audio files."
-        )
+    if Verification:
+        try:
+            return utils.get_valid_reference_files()
+        except Exception as e:
+            logger.error(f"Error getting reference files for API: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=500, detail="Failed to retrieve reference audio files."
+            )
 
 
 @app.get(
@@ -429,172 +460,174 @@ async def get_predefined_voices_api():
 
 # --- File Upload Endpoints ---
 @app.post("/upload_reference", tags=["File Management"])
-async def upload_reference_audio_endpoint(files: List[UploadFile] = File(...)):
+async def upload_reference_audio_endpoint(files: List[UploadFile] = File(...), Verification = Depends(verification)):
     """
     Handles uploading of reference audio files (.wav, .mp3) for voice cloning.
     Validates files and saves them to the configured reference audio path.
     """
     logger.info(f"Request to /upload_reference with {len(files)} file(s).")
-    ref_path = get_reference_audio_path(ensure_absolute=True)
-    uploaded_filenames_successfully: List[str] = []
-    upload_errors: List[Dict[str, str]] = []
+    if Verification:
+        ref_path = get_reference_audio_path(ensure_absolute=True)
+        uploaded_filenames_successfully: List[str] = []
+        upload_errors: List[Dict[str, str]] = []
 
-    for file in files:
-        if not file.filename:
-            upload_errors.append(
-                {"filename": "Unknown", "error": "File received with no filename."}
-            )
-            logger.warning("Upload attempt with no filename.")
-            continue
-
-        safe_filename = utils.sanitize_filename(file.filename)
-        destination_path = ref_path / safe_filename
-
-        try:
-            if not (
-                safe_filename.lower().endswith(".wav")
-                or safe_filename.lower().endswith(".mp3")
-            ):
-                raise ValueError("Invalid file type. Only .wav and .mp3 are allowed.")
-
-            if destination_path.exists():
-                logger.info(
-                    f"Reference file '{safe_filename}' already exists. Skipping duplicate upload."
+        for file in files:
+            if not file.filename:
+                upload_errors.append(
+                    {"filename": "Unknown", "error": "File received with no filename."}
                 )
-                if safe_filename not in uploaded_filenames_successfully:
-                    uploaded_filenames_successfully.append(safe_filename)
+                logger.warning("Upload attempt with no filename.")
                 continue
 
-            with open(destination_path, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
-            logger.info(
-                f"Successfully saved uploaded reference file to: {destination_path}"
-            )
+            safe_filename = utils.sanitize_filename(file.filename)
+            destination_path = ref_path / safe_filename
 
-            max_duration = config_manager.get_int(
-                "audio_output.max_reference_duration_sec", 30
-            )
-            is_valid, validation_msg = utils.validate_reference_audio(
-                destination_path, max_duration
-            )
-            if not is_valid:
-                logger.warning(
-                    f"Uploaded file '{safe_filename}' failed validation: {validation_msg}. Deleting."
+            try:
+                if not (
+                    safe_filename.lower().endswith(".wav")
+                    or safe_filename.lower().endswith(".mp3")
+                ):
+                    raise ValueError("Invalid file type. Only .wav and .mp3 are allowed.")
+
+                if destination_path.exists():
+                    logger.info(
+                        f"Reference file '{safe_filename}' already exists. Skipping duplicate upload."
+                    )
+                    if safe_filename not in uploaded_filenames_successfully:
+                        uploaded_filenames_successfully.append(safe_filename)
+                    continue
+
+                with open(destination_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                logger.info(
+                    f"Successfully saved uploaded reference file to: {destination_path}"
                 )
-                destination_path.unlink(missing_ok=True)
-                upload_errors.append(
-                    {"filename": safe_filename, "error": validation_msg}
+
+                max_duration = config_manager.get_int(
+                    "audio_output.max_reference_duration_sec", 30
                 )
-            else:
-                uploaded_filenames_successfully.append(safe_filename)
+                is_valid, validation_msg = utils.validate_reference_audio(
+                    destination_path, max_duration
+                )
+                if not is_valid:
+                    logger.warning(
+                        f"Uploaded file '{safe_filename}' failed validation: {validation_msg}. Deleting."
+                    )
+                    destination_path.unlink(missing_ok=True)
+                    upload_errors.append(
+                        {"filename": safe_filename, "error": validation_msg}
+                    )
+                else:
+                    uploaded_filenames_successfully.append(safe_filename)
 
-        except Exception as e_upload:
-            error_msg = f"Error processing file '{file.filename}': {str(e_upload)}"
-            logger.error(error_msg, exc_info=True)
-            upload_errors.append({"filename": file.filename, "error": str(e_upload)})
-        finally:
-            await file.close()
+            except Exception as e_upload:
+                error_msg = f"Error processing file '{file.filename}': {str(e_upload)}"
+                logger.error(error_msg, exc_info=True)
+                upload_errors.append({"filename": file.filename, "error": str(e_upload)})
+            finally:
+                await file.close()
 
-    all_current_reference_files = utils.get_valid_reference_files()
-    response_data = {
-        "message": f"Processed {len(files)} file(s).",
-        "uploaded_files": uploaded_filenames_successfully,
-        "all_reference_files": all_current_reference_files,
-        "errors": upload_errors,
-    }
-    status_code = (
-        200 if not upload_errors or len(uploaded_filenames_successfully) > 0 else 400
-    )
-    if upload_errors:
-        logger.warning(
-            f"Upload to /upload_reference completed with {len(upload_errors)} error(s)."
+        all_current_reference_files = utils.get_valid_reference_files()
+        response_data = {
+            "message": f"Processed {len(files)} file(s).",
+            "uploaded_files": uploaded_filenames_successfully,
+            "all_reference_files": all_current_reference_files,
+            "errors": upload_errors,
+        }
+        status_code = (
+            200 if not upload_errors or len(uploaded_filenames_successfully) > 0 else 400
         )
-    return JSONResponse(content=response_data, status_code=status_code)
+        if upload_errors:
+            logger.warning(
+                f"Upload to /upload_reference completed with {len(upload_errors)} error(s)."
+            )
+        return JSONResponse(content=response_data, status_code=status_code)
 
 
 @app.post("/upload_predefined_voice", tags=["File Management"])
-async def upload_predefined_voice_endpoint(files: List[UploadFile] = File(...)):
+async def upload_predefined_voice_endpoint(files: List[UploadFile] = File(...), Verification = Depends(verification)):
     """
     Handles uploading of predefined voice files (.wav, .mp3).
     Validates files and saves them to the configured predefined voices path.
     """
     logger.info(f"Request to /upload_predefined_voice with {len(files)} file(s).")
-    predefined_voices_path = get_predefined_voices_path(ensure_absolute=True)
-    uploaded_filenames_successfully: List[str] = []
-    upload_errors: List[Dict[str, str]] = []
+    if Verification:
+        predefined_voices_path = get_predefined_voices_path(ensure_absolute=True)
+        uploaded_filenames_successfully: List[str] = []
+        upload_errors: List[Dict[str, str]] = []
 
-    for file in files:
-        if not file.filename:
-            upload_errors.append(
-                {"filename": "Unknown", "error": "File received with no filename."}
-            )
-            logger.warning("Upload attempt for predefined voice with no filename.")
-            continue
-
-        safe_filename = utils.sanitize_filename(file.filename)
-        destination_path = predefined_voices_path / safe_filename
-
-        try:
-            if not (
-                safe_filename.lower().endswith(".wav")
-                or safe_filename.lower().endswith(".mp3")
-            ):
-                raise ValueError(
-                    "Invalid file type. Only .wav and .mp3 are allowed for predefined voices."
+        for file in files:
+            if not file.filename:
+                upload_errors.append(
+                    {"filename": "Unknown", "error": "File received with no filename."}
                 )
-
-            if destination_path.exists():
-                logger.info(
-                    f"Predefined voice file '{safe_filename}' already exists. Skipping duplicate upload."
-                )
-                if safe_filename not in uploaded_filenames_successfully:
-                    uploaded_filenames_successfully.append(safe_filename)
+                logger.warning("Upload attempt for predefined voice with no filename.")
                 continue
 
-            with open(destination_path, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
-            logger.info(
-                f"Successfully saved uploaded predefined voice file to: {destination_path}"
-            )
-            # Basic validation (can be extended if predefined voices have specific requirements)
-            is_valid, validation_msg = utils.validate_reference_audio(
-                destination_path, max_duration_sec=None
-            )  # No duration limit for predefined
-            if not is_valid:
-                logger.warning(
-                    f"Uploaded predefined voice '{safe_filename}' failed basic validation: {validation_msg}. Deleting."
-                )
-                destination_path.unlink(missing_ok=True)
-                upload_errors.append(
-                    {"filename": safe_filename, "error": validation_msg}
-                )
-            else:
-                uploaded_filenames_successfully.append(safe_filename)
+            safe_filename = utils.sanitize_filename(file.filename)
+            destination_path = predefined_voices_path / safe_filename
 
-        except Exception as e_upload:
-            error_msg = f"Error processing predefined voice file '{file.filename}': {str(e_upload)}"
-            logger.error(error_msg, exc_info=True)
-            upload_errors.append({"filename": file.filename, "error": str(e_upload)})
-        finally:
-            await file.close()
+            try:
+                if not (
+                    safe_filename.lower().endswith(".wav")
+                    or safe_filename.lower().endswith(".mp3")
+                ):
+                    raise ValueError(
+                        "Invalid file type. Only .wav and .mp3 are allowed for predefined voices."
+                    )
 
-    all_current_predefined_voices = (
-        utils.get_predefined_voices()
-    )  # Fetches formatted list
-    response_data = {
-        "message": f"Processed {len(files)} predefined voice file(s).",
-        "uploaded_files": uploaded_filenames_successfully,  # List of raw filenames uploaded
-        "all_predefined_voices": all_current_predefined_voices,  # Formatted list for UI
-        "errors": upload_errors,
-    }
-    status_code = (
-        200 if not upload_errors or len(uploaded_filenames_successfully) > 0 else 400
-    )
-    if upload_errors:
-        logger.warning(
-            f"Upload to /upload_predefined_voice completed with {len(upload_errors)} error(s)."
+                if destination_path.exists():
+                    logger.info(
+                        f"Predefined voice file '{safe_filename}' already exists. Skipping duplicate upload."
+                    )
+                    if safe_filename not in uploaded_filenames_successfully:
+                        uploaded_filenames_successfully.append(safe_filename)
+                    continue
+
+                with open(destination_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                logger.info(
+                    f"Successfully saved uploaded predefined voice file to: {destination_path}"
+                )
+                # Basic validation (can be extended if predefined voices have specific requirements)
+                is_valid, validation_msg = utils.validate_reference_audio(
+                    destination_path, max_duration_sec=None
+                )  # No duration limit for predefined
+                if not is_valid:
+                    logger.warning(
+                        f"Uploaded predefined voice '{safe_filename}' failed basic validation: {validation_msg}. Deleting."
+                    )
+                    destination_path.unlink(missing_ok=True)
+                    upload_errors.append(
+                        {"filename": safe_filename, "error": validation_msg}
+                    )
+                else:
+                    uploaded_filenames_successfully.append(safe_filename)
+
+            except Exception as e_upload:
+                error_msg = f"Error processing predefined voice file '{file.filename}': {str(e_upload)}"
+                logger.error(error_msg, exc_info=True)
+                upload_errors.append({"filename": file.filename, "error": str(e_upload)})
+            finally:
+                await file.close()
+
+        all_current_predefined_voices = (
+            utils.get_predefined_voices()
+        )  # Fetches formatted list
+        response_data = {
+            "message": f"Processed {len(files)} predefined voice file(s).",
+            "uploaded_files": uploaded_filenames_successfully,  # List of raw filenames uploaded
+            "all_predefined_voices": all_current_predefined_voices,  # Formatted list for UI
+            "errors": upload_errors,
+        }
+        status_code = (
+            200 if not upload_errors or len(uploaded_filenames_successfully) > 0 else 400
         )
-    return JSONResponse(content=response_data, status_code=status_code)
+        if upload_errors:
+            logger.warning(
+                f"Upload to /upload_predefined_voice completed with {len(upload_errors)} error(s)."
+            )
+        return JSONResponse(content=response_data, status_code=status_code)
 
 
 # --- TTS Generation Endpoint ---
@@ -628,352 +661,354 @@ async def upload_predefined_voice_endpoint(files: List[UploadFile] = File(...)):
     },
 )
 async def custom_tts_endpoint(
-    request: CustomTTSRequest, background_tasks: BackgroundTasks
+    request: CustomTTSRequest, background_tasks: BackgroundTasks, Verification = Depends(verification)
 ):
     """
     Generates speech audio from text using specified parameters.
     Handles various voice modes (predefined, clone) and audio processing options.
     Returns audio as a stream (WAV or Opus).
     """
-    perf_monitor = utils.PerformanceMonitor(
-        enabled=config_manager.get_bool("server.enable_performance_monitor", False)
-    )
-    perf_monitor.record("TTS request received")
-
-    if not engine.MODEL_LOADED:
-        logger.error("TTS request failed: Model not loaded.")
-        raise HTTPException(
-            status_code=503,
-            detail="TTS engine model is not currently loaded or available.",
+    if Verification:
+        perf_monitor = utils.PerformanceMonitor(
+            enabled=config_manager.get_bool("server.enable_performance_monitor", False)
         )
+        perf_monitor.record("TTS request received")
 
-    logger.info(
-        f"Received /tts request: mode='{request.voice_mode}', format='{request.output_format}'"
-    )
-    logger.debug(
-        f"TTS params: seed={request.seed}, split={request.split_text}, chunk_size={request.chunk_size}"
-    )
-    logger.debug(f"Input text (first 100 chars): '{request.text[:100]}...'")
+        if not engine.MODEL_LOADED:
+            logger.error("TTS request failed: Model not loaded.")
+            raise HTTPException(
+                status_code=503,
+                detail="TTS engine model is not currently loaded or available.",
+            )
 
-    audio_prompt_path_for_engine: Optional[Path] = None
-    if request.voice_mode == "predefined":
-        if not request.predefined_voice_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Missing 'predefined_voice_id' for 'predefined' voice mode.",
-            )
-        voices_dir = get_predefined_voices_path(ensure_absolute=True)
-        potential_path = voices_dir / request.predefined_voice_id
-        if not potential_path.is_file():
-            logger.error(f"Predefined voice file not found: {potential_path}")
-            raise HTTPException(
-                status_code=404,
-                detail=f"Predefined voice file '{request.predefined_voice_id}' not found.",
-            )
-        audio_prompt_path_for_engine = potential_path
-        logger.info(f"Using predefined voice: {request.predefined_voice_id}")
-
-    elif request.voice_mode == "clone":
-        if not request.reference_audio_filename:
-            raise HTTPException(
-                status_code=400,
-                detail="Missing 'reference_audio_filename' for 'clone' voice mode.",
-            )
-        ref_dir = get_reference_audio_path(ensure_absolute=True)
-        potential_path = ref_dir / request.reference_audio_filename
-        if not potential_path.is_file():
-            logger.error(
-                f"Reference audio file for cloning not found: {potential_path}"
-            )
-            raise HTTPException(
-                status_code=404,
-                detail=f"Reference audio file '{request.reference_audio_filename}' not found.",
-            )
-        max_dur = config_manager.get_int("audio_output.max_reference_duration_sec", 30)
-        is_valid, msg = utils.validate_reference_audio(potential_path, max_dur)
-        if not is_valid:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid reference audio: {msg}"
-            )
-        audio_prompt_path_for_engine = potential_path
         logger.info(
-            f"Using reference audio for cloning: {request.reference_audio_filename}"
+            f"Received /tts request: mode='{request.voice_mode}', format='{request.output_format}'"
         )
-
-    perf_monitor.record("Parameters and voice path resolved")
-
-    all_audio_segments_np: List[np.ndarray] = []
-    final_output_sample_rate = (
-        get_audio_sample_rate()
-    )  # Target SR for the final output file
-    engine_output_sample_rate: Optional[int] = (
-        None  # SR from the TTS engine (e.g., 24000 Hz)
-    )
-
-    if request.split_text and len(request.text) > (
-        request.chunk_size * 1.5 if request.chunk_size else 120 * 1.5
-    ):
-        chunk_size_to_use = (
-            request.chunk_size if request.chunk_size is not None else 120
+        logger.debug(
+            f"TTS params: seed={request.seed}, split={request.split_text}, chunk_size={request.chunk_size}"
         )
-        logger.info(f"Splitting text into chunks of size ~{chunk_size_to_use}.")
-        text_chunks = utils.chunk_text_by_sentences(request.text, chunk_size_to_use)
-        perf_monitor.record(f"Text split into {len(text_chunks)} chunks")
-    else:
-        text_chunks = [request.text]
-        logger.info(
-            "Processing text as a single chunk (splitting not enabled or text too short)."
-        )
+        logger.debug(f"Input text (first 100 chars): '{request.text[:100]}...'")
 
-    if not text_chunks:
-        raise HTTPException(
-            status_code=400, detail="Text processing resulted in no usable chunks."
-        )
+        audio_prompt_path_for_engine: Optional[Path] = None
+        if request.voice_mode == "predefined":
+            if not request.predefined_voice_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Missing 'predefined_voice_id' for 'predefined' voice mode.",
+                )
+            voices_dir = get_predefined_voices_path(ensure_absolute=True)
+            potential_path = voices_dir / request.predefined_voice_id
+            if not potential_path.is_file():
+                logger.error(f"Predefined voice file not found: {potential_path}")
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Predefined voice file '{request.predefined_voice_id}' not found.",
+                )
+            audio_prompt_path_for_engine = potential_path
+            logger.info(f"Using predefined voice: {request.predefined_voice_id}")
 
-    for i, chunk in enumerate(text_chunks):
-        logger.info(f"Synthesizing chunk {i+1}/{len(text_chunks)}...")
-        try:
-            chunk_audio_tensor, chunk_sr_from_engine = engine.synthesize(
-                text=chunk,
-                audio_prompt_path=(
-                    str(audio_prompt_path_for_engine)
-                    if audio_prompt_path_for_engine
-                    else None
-                ),
-                temperature=(
-                    request.temperature
-                    if request.temperature is not None
-                    else get_gen_default_temperature()
-                ),
-                exaggeration=(
-                    request.exaggeration
-                    if request.exaggeration is not None
-                    else get_gen_default_exaggeration()
-                ),
-                cfg_weight=(
-                    request.cfg_weight
-                    if request.cfg_weight is not None
-                    else get_gen_default_cfg_weight()
-                ),
-                seed=(
-                    request.seed if request.seed is not None else get_gen_default_seed()
-                ),
+        elif request.voice_mode == "clone":
+            if not request.reference_audio_filename:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Missing 'reference_audio_filename' for 'clone' voice mode.",
+                )
+            ref_dir = get_reference_audio_path(ensure_absolute=True)
+            potential_path = ref_dir / request.reference_audio_filename
+            if not potential_path.is_file():
+                logger.error(
+                    f"Reference audio file for cloning not found: {potential_path}"
+                )
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Reference audio file '{request.reference_audio_filename}' not found.",
+                )
+            max_dur = config_manager.get_int("audio_output.max_reference_duration_sec", 30)
+            is_valid, msg = utils.validate_reference_audio(potential_path, max_dur)
+            if not is_valid:
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid reference audio: {msg}"
+                )
+            audio_prompt_path_for_engine = potential_path
+            logger.info(
+                f"Using reference audio for cloning: {request.reference_audio_filename}"
             )
-            perf_monitor.record(f"Engine synthesized chunk {i+1}")
 
-            if chunk_audio_tensor is None or chunk_sr_from_engine is None:
-                error_detail = f"TTS engine failed to synthesize audio for chunk {i+1}."
-                logger.error(error_detail)
+        perf_monitor.record("Parameters and voice path resolved")
+
+        all_audio_segments_np: List[np.ndarray] = []
+        final_output_sample_rate = (
+            get_audio_sample_rate()
+        )  # Target SR for the final output file
+        engine_output_sample_rate: Optional[int] = (
+            None  # SR from the TTS engine (e.g., 24000 Hz)
+        )
+
+        if request.split_text and len(request.text) > (
+            request.chunk_size * 1.5 if request.chunk_size else 120 * 1.5
+        ):
+            chunk_size_to_use = (
+                request.chunk_size if request.chunk_size is not None else 120
+            )
+            logger.info(f"Splitting text into chunks of size ~{chunk_size_to_use}.")
+            text_chunks = utils.chunk_text_by_sentences(request.text, chunk_size_to_use)
+            perf_monitor.record(f"Text split into {len(text_chunks)} chunks")
+        else:
+            text_chunks = [request.text]
+            logger.info(
+                "Processing text as a single chunk (splitting not enabled or text too short)."
+            )
+
+        if not text_chunks:
+            raise HTTPException(
+                status_code=400, detail="Text processing resulted in no usable chunks."
+            )
+
+        for i, chunk in enumerate(text_chunks):
+            logger.info(f"Synthesizing chunk {i+1}/{len(text_chunks)}...")
+            try:
+                chunk_audio_tensor, chunk_sr_from_engine = engine.synthesize(
+                    text=chunk,
+                    audio_prompt_path=(
+                        str(audio_prompt_path_for_engine)
+                        if audio_prompt_path_for_engine
+                        else None
+                    ),
+                    temperature=(
+                        request.temperature
+                        if request.temperature is not None
+                        else get_gen_default_temperature()
+                    ),
+                    exaggeration=(
+                        request.exaggeration
+                        if request.exaggeration is not None
+                        else get_gen_default_exaggeration()
+                    ),
+                    cfg_weight=(
+                        request.cfg_weight
+                        if request.cfg_weight is not None
+                        else get_gen_default_cfg_weight()
+                    ),
+                    seed=(
+                        request.seed if request.seed is not None else get_gen_default_seed()
+                    ),
+                )
+                perf_monitor.record(f"Engine synthesized chunk {i+1}")
+
+                if chunk_audio_tensor is None or chunk_sr_from_engine is None:
+                    error_detail = f"TTS engine failed to synthesize audio for chunk {i+1}."
+                    logger.error(error_detail)
+                    raise HTTPException(status_code=500, detail=error_detail)
+
+                if engine_output_sample_rate is None:
+                    engine_output_sample_rate = chunk_sr_from_engine
+                elif engine_output_sample_rate != chunk_sr_from_engine:
+                    logger.warning(
+                        f"Inconsistent sample rate from engine: chunk {i+1} ({chunk_sr_from_engine}Hz) "
+                        f"differs from previous ({engine_output_sample_rate}Hz). Using first chunk's SR."
+                    )
+
+                current_processed_audio_tensor = chunk_audio_tensor
+
+                speed_factor_to_use = (
+                    request.speed_factor
+                    if request.speed_factor is not None
+                    else get_gen_default_speed_factor()
+                )
+                if speed_factor_to_use != 1.0:
+                    current_processed_audio_tensor, _ = utils.apply_speed_factor(
+                        current_processed_audio_tensor,
+                        chunk_sr_from_engine,
+                        speed_factor_to_use,
+                    )
+                    perf_monitor.record(f"Speed factor applied to chunk {i+1}")
+
+                # ### MODIFICATION ###
+                # All other processing is REMOVED from the loop.
+                # We will process the final concatenated audio clip.
+                processed_audio_np = current_processed_audio_tensor.cpu().numpy().squeeze()
+                all_audio_segments_np.append(processed_audio_np)
+
+            except HTTPException as http_exc:
+                raise http_exc
+            except Exception as e_chunk:
+                error_detail = f"Error processing audio chunk {i+1}: {str(e_chunk)}"
+                logger.error(error_detail, exc_info=True)
                 raise HTTPException(status_code=500, detail=error_detail)
 
-            if engine_output_sample_rate is None:
-                engine_output_sample_rate = chunk_sr_from_engine
-            elif engine_output_sample_rate != chunk_sr_from_engine:
-                logger.warning(
-                    f"Inconsistent sample rate from engine: chunk {i+1} ({chunk_sr_from_engine}Hz) "
-                    f"differs from previous ({engine_output_sample_rate}Hz). Using first chunk's SR."
+        if not all_audio_segments_np:
+            logger.error("No audio segments were successfully generated.")
+            raise HTTPException(
+                status_code=500, detail="Audio generation resulted in no output."
+            )
+
+        if engine_output_sample_rate is None:
+            logger.error("Engine output sample rate could not be determined.")
+            raise HTTPException(
+                status_code=500, detail="Failed to determine engine sample rate."
+            )
+
+        try:
+            # ### MODIFICATION START ###
+            # First, concatenate all raw chunks into a single audio clip.
+            final_audio_np = (
+                np.concatenate(all_audio_segments_np)
+                if len(all_audio_segments_np) > 1
+                else all_audio_segments_np[0]
+            )
+            perf_monitor.record("All audio chunks processed and concatenated")
+
+            # Now, apply all audio processing to the COMPLETE audio clip.
+            if config_manager.get_bool("audio_processing.enable_silence_trimming", False):
+                final_audio_np = utils.trim_lead_trail_silence(
+                    final_audio_np, engine_output_sample_rate
                 )
+                perf_monitor.record(f"Global silence trim applied")
 
-            current_processed_audio_tensor = chunk_audio_tensor
-
-            speed_factor_to_use = (
-                request.speed_factor
-                if request.speed_factor is not None
-                else get_gen_default_speed_factor()
-            )
-            if speed_factor_to_use != 1.0:
-                current_processed_audio_tensor, _ = utils.apply_speed_factor(
-                    current_processed_audio_tensor,
-                    chunk_sr_from_engine,
-                    speed_factor_to_use,
+            if config_manager.get_bool(
+                "audio_processing.enable_internal_silence_fix", False
+            ):
+                final_audio_np = utils.fix_internal_silence(
+                    final_audio_np, engine_output_sample_rate
                 )
-                perf_monitor.record(f"Speed factor applied to chunk {i+1}")
+                perf_monitor.record(f"Global internal silence fix applied")
 
-            # ### MODIFICATION ###
-            # All other processing is REMOVED from the loop.
-            # We will process the final concatenated audio clip.
-            processed_audio_np = current_processed_audio_tensor.cpu().numpy().squeeze()
-            all_audio_segments_np.append(processed_audio_np)
+            if (
+                config_manager.get_bool("audio_processing.enable_unvoiced_removal", False)
+                and utils.PARSELMOUTH_AVAILABLE
+            ):
+                final_audio_np = utils.remove_long_unvoiced_segments(
+                    final_audio_np, engine_output_sample_rate
+                )
+                perf_monitor.record(f"Global unvoiced removal applied")
+            # ### MODIFICATION END ###
 
-        except HTTPException as http_exc:
-            raise http_exc
-        except Exception as e_chunk:
-            error_detail = f"Error processing audio chunk {i+1}: {str(e_chunk)}"
-            logger.error(error_detail, exc_info=True)
-            raise HTTPException(status_code=500, detail=error_detail)
-
-    if not all_audio_segments_np:
-        logger.error("No audio segments were successfully generated.")
-        raise HTTPException(
-            status_code=500, detail="Audio generation resulted in no output."
-        )
-
-    if engine_output_sample_rate is None:
-        logger.error("Engine output sample rate could not be determined.")
-        raise HTTPException(
-            status_code=500, detail="Failed to determine engine sample rate."
-        )
-
-    try:
-        # ### MODIFICATION START ###
-        # First, concatenate all raw chunks into a single audio clip.
-        final_audio_np = (
-            np.concatenate(all_audio_segments_np)
-            if len(all_audio_segments_np) > 1
-            else all_audio_segments_np[0]
-        )
-        perf_monitor.record("All audio chunks processed and concatenated")
-
-        # Now, apply all audio processing to the COMPLETE audio clip.
-        if config_manager.get_bool("audio_processing.enable_silence_trimming", False):
-            final_audio_np = utils.trim_lead_trail_silence(
-                final_audio_np, engine_output_sample_rate
+        except ValueError as e_concat:
+            logger.error(f"Audio concatenation failed: {e_concat}", exc_info=True)
+            for idx, seg in enumerate(all_audio_segments_np):
+                logger.error(f"Segment {idx} shape: {seg.shape}, dtype: {seg.dtype}")
+            raise HTTPException(
+                status_code=500, detail=f"Audio concatenation error: {e_concat}"
             )
-            perf_monitor.record(f"Global silence trim applied")
 
-        if config_manager.get_bool(
-            "audio_processing.enable_internal_silence_fix", False
-        ):
-            final_audio_np = utils.fix_internal_silence(
-                final_audio_np, engine_output_sample_rate
+        output_format_str = (
+            request.output_format if request.output_format else get_audio_output_format()
+        )
+
+        encoded_audio_bytes = utils.encode_audio(
+            audio_array=final_audio_np,
+            sample_rate=engine_output_sample_rate,
+            output_format=output_format_str,
+            target_sample_rate=final_output_sample_rate,
+        )
+        perf_monitor.record(
+            f"Final audio encoded to {output_format_str} (target SR: {final_output_sample_rate}Hz from engine SR: {engine_output_sample_rate}Hz)"
+        )
+
+        if encoded_audio_bytes is None or len(encoded_audio_bytes) < 100:
+            logger.error(
+                f"Failed to encode final audio to format: {output_format_str} or output is too small ({len(encoded_audio_bytes or b'')} bytes)."
             )
-            perf_monitor.record(f"Global internal silence fix applied")
-
-        if (
-            config_manager.get_bool("audio_processing.enable_unvoiced_removal", False)
-            and utils.PARSELMOUTH_AVAILABLE
-        ):
-            final_audio_np = utils.remove_long_unvoiced_segments(
-                final_audio_np, engine_output_sample_rate
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to encode audio to {output_format_str} or generated invalid audio.",
             )
-            perf_monitor.record(f"Global unvoiced removal applied")
-        # ### MODIFICATION END ###
 
-    except ValueError as e_concat:
-        logger.error(f"Audio concatenation failed: {e_concat}", exc_info=True)
-        for idx, seg in enumerate(all_audio_segments_np):
-            logger.error(f"Segment {idx} shape: {seg.shape}, dtype: {seg.dtype}")
-        raise HTTPException(
-            status_code=500, detail=f"Audio concatenation error: {e_concat}"
+        media_type = f"audio/{output_format_str}"
+        timestamp_str = time.strftime("%Y%m%d_%H%M%S")
+        suggested_filename_base = f"tts_output_{timestamp_str}"
+        download_filename = utils.sanitize_filename(
+            f"{suggested_filename_base}.{output_format_str}"
         )
+        headers = {"Content-Disposition": f'attachment; filename="{download_filename}"'}
 
-    output_format_str = (
-        request.output_format if request.output_format else get_audio_output_format()
-    )
-
-    encoded_audio_bytes = utils.encode_audio(
-        audio_array=final_audio_np,
-        sample_rate=engine_output_sample_rate,
-        output_format=output_format_str,
-        target_sample_rate=final_output_sample_rate,
-    )
-    perf_monitor.record(
-        f"Final audio encoded to {output_format_str} (target SR: {final_output_sample_rate}Hz from engine SR: {engine_output_sample_rate}Hz)"
-    )
-
-    if encoded_audio_bytes is None or len(encoded_audio_bytes) < 100:
-        logger.error(
-            f"Failed to encode final audio to format: {output_format_str} or output is too small ({len(encoded_audio_bytes or b'')} bytes)."
+        logger.info(
+            f"Successfully generated audio: {download_filename}, {len(encoded_audio_bytes)} bytes, type {media_type}."
         )
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to encode audio to {output_format_str} or generated invalid audio.",
+        logger.debug(perf_monitor.report())
+
+        return StreamingResponse(
+            io.BytesIO(encoded_audio_bytes), media_type=media_type, headers=headers
         )
-
-    media_type = f"audio/{output_format_str}"
-    timestamp_str = time.strftime("%Y%m%d_%H%M%S")
-    suggested_filename_base = f"tts_output_{timestamp_str}"
-    download_filename = utils.sanitize_filename(
-        f"{suggested_filename_base}.{output_format_str}"
-    )
-    headers = {"Content-Disposition": f'attachment; filename="{download_filename}"'}
-
-    logger.info(
-        f"Successfully generated audio: {download_filename}, {len(encoded_audio_bytes)} bytes, type {media_type}."
-    )
-    logger.debug(perf_monitor.report())
-
-    return StreamingResponse(
-        io.BytesIO(encoded_audio_bytes), media_type=media_type, headers=headers
-    )
 
 
 @app.post("/v1/audio/speech", tags=["OpenAI Compatible"])
-async def openai_speech_endpoint(request: OpenAISpeechRequest):
-    # Determine the audio prompt path based on the voice parameter
-    predefined_voices_path = get_predefined_voices_path(ensure_absolute=True)
-    reference_audio_path = get_reference_audio_path(ensure_absolute=True)
-    voice_path_predefined = predefined_voices_path / request.voice
-    voice_path_reference = reference_audio_path / request.voice
+async def openai_speech_endpoint(request: OpenAISpeechRequest, Verification = Depends(verification)):
+    if Verification:
+        # Determine the audio prompt path based on the voice parameter
+        predefined_voices_path = get_predefined_voices_path(ensure_absolute=True)
+        reference_audio_path = get_reference_audio_path(ensure_absolute=True)
+        voice_path_predefined = predefined_voices_path / request.voice
+        voice_path_reference = reference_audio_path / request.voice
 
-    if voice_path_predefined.is_file():
-        audio_prompt_path = voice_path_predefined
-    elif voice_path_reference.is_file():
-        audio_prompt_path = voice_path_reference
-    else:
-        raise HTTPException(
-            status_code=404, detail=f"Voice file '{request.voice}' not found."
-        )
-
-    # Check if the TTS model is loaded
-    if not engine.MODEL_LOADED:
-        raise HTTPException(
-            status_code=503,
-            detail="TTS engine model is not currently loaded or available.",
-        )
-
-    try:
-        # Use the provided seed or the default
-        seed_to_use = (
-            request.seed if request.seed is not None else get_gen_default_seed()
-        )
-
-        # Synthesize the audio
-        audio_tensor, sr = engine.synthesize(
-            text=request.input_,
-            audio_prompt_path=str(audio_prompt_path),
-            temperature=get_gen_default_temperature(),
-            exaggeration=get_gen_default_exaggeration(),
-            cfg_weight=get_gen_default_cfg_weight(),
-            seed=seed_to_use,
-        )
-
-        if audio_tensor is None or sr is None:
+        if voice_path_predefined.is_file():
+            audio_prompt_path = voice_path_predefined
+        elif voice_path_reference.is_file():
+            audio_prompt_path = voice_path_reference
+        else:
             raise HTTPException(
-                status_code=500, detail="TTS engine failed to synthesize audio."
+                status_code=404, detail=f"Voice file '{request.voice}' not found."
             )
 
-        # Apply speed factor if not 1.0
-        if request.speed != 1.0:
-            audio_tensor, _ = utils.apply_speed_factor(audio_tensor, sr, request.speed)
+        # Check if the TTS model is loaded
+        if not engine.MODEL_LOADED:
+            raise HTTPException(
+                status_code=503,
+                detail="TTS engine model is not currently loaded or available.",
+            )
 
-        # Convert tensor to numpy array
-        audio_np = audio_tensor.cpu().numpy()
+        try:
+            # Use the provided seed or the default
+            seed_to_use = (
+                request.seed if request.seed is not None else get_gen_default_seed()
+            )
 
-        # Ensure it's 1D
-        if audio_np.ndim == 2:
-            audio_np = audio_np.squeeze()
+            # Synthesize the audio
+            audio_tensor, sr = engine.synthesize(
+                text=request.input_,
+                audio_prompt_path=str(audio_prompt_path),
+                temperature=get_gen_default_temperature(),
+                exaggeration=get_gen_default_exaggeration(),
+                cfg_weight=get_gen_default_cfg_weight(),
+                seed=seed_to_use,
+            )
 
-        # Encode the audio to the requested format
-        encoded_audio = utils.encode_audio(
-            audio_array=audio_np,
-            sample_rate=sr,
-            output_format=request.response_format,
-            target_sample_rate=get_audio_sample_rate(),
-        )
+            if audio_tensor is None or sr is None:
+                raise HTTPException(
+                    status_code=500, detail="TTS engine failed to synthesize audio."
+                )
 
-        if encoded_audio is None:
-            raise HTTPException(status_code=500, detail="Failed to encode audio.")
+            # Apply speed factor if not 1.0
+            if request.speed != 1.0:
+                audio_tensor, _ = utils.apply_speed_factor(audio_tensor, sr, request.speed)
 
-        # Determine the media type
-        media_type = f"audio/{request.response_format}"
+            # Convert tensor to numpy array
+            audio_np = audio_tensor.cpu().numpy()
 
-        # Return the streaming response
-        return StreamingResponse(io.BytesIO(encoded_audio), media_type=media_type)
+            # Ensure it's 1D
+            if audio_np.ndim == 2:
+                audio_np = audio_np.squeeze()
 
-    except Exception as e:
-        logger.error(f"Error in openai_speech_endpoint: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+            # Encode the audio to the requested format
+            encoded_audio = utils.encode_audio(
+                audio_array=audio_np,
+                sample_rate=sr,
+                output_format=request.response_format,
+                HERtarget_sample_rate=get_audio_sample_rate(),
+            )
+
+            if encoded_audio is None:
+                raise HTTPException(status_code=500, detail="Failed to encode audio.")
+
+            # Determine the media type
+            media_type = f"audio/{request.response_format}"
+
+            # Return the streaming response
+            return StreamingResponse(io.BytesIO(encoded_audio), media_type=media_type)
+
+        except Exception as e:
+            logger.error(f"Error in openai_speech_endpoint: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail=str(e))
 
 
 # --- Main Execution ---
@@ -996,4 +1031,7 @@ if __name__ == "__main__":
         log_level="info",
         workers=1,
         reload=False,
+        ssl_keyfile="/etc/letsencrypt/live/YOUR_DOMAIN_HERE/privkey.pem",
+        ssl_certfile="/etc/letsencrypt/live/YOUR_DOMAIN_HERE/fullchain.pem",
+        ssl_ca_certs="/etc/letsencrypt/live/YOUR_DOMAIN_HERE/fullchain.pem"
     )

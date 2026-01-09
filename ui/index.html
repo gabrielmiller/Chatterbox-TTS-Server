@@ -63,7 +63,7 @@
 
                             <div class="mb-5">
                                 <label for="text" class="label-base">Text to synthesize</label>
-                                <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                                <p class="hidden text-xs text-slate-500 dark:text-slate-400 mb-2">
                                     Enter the text you want to convert to speech. For audiobooks, you can paste long
                                     chapters.
                                 </p>
@@ -104,6 +104,8 @@
                                 Splitting is essential for longer texts like articles or audiobook chapters.
                                 Recommended chunk size: ~150-400 characters.
                             </p>
+
+                            <div id="audio-player-container" class="mb-6"></div>
 
                             <div class="mb-6">
                                 <label class="label-base mb-2">Voice Mode:</label>
@@ -153,7 +155,7 @@
 
                             <div id="clone-options" class="mb-6 hidden">
                                 <label for="clone-reference-select" class="label-base">Reference Audio File</label>
-                                <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                                <p class="hidden text-xs text-slate-500 dark:text-slate-400 mb-2">
                                     Select an uploaded <code class="code-inline">.wav</code> or <code
                                         class="code-inline">.mp3</code> file.
                                     For best results, use clean audio recordings.
@@ -280,7 +282,7 @@
                                 </details>
                             </div>
 
-                            <div class="mb-6">
+                            <div class="hidden mb-6">
                                 <details class="group" open> <!-- Server Config expanded by default -->
                                     <summary class="list-none flex cursor-pointer items-center group">
                                         <span
@@ -376,9 +378,7 @@
                     </form>
                 </div>
 
-                <div id="audio-player-container" class="mt-8"></div>
-
-                <div class="mt-10">
+                <div class="hidden mt-10">
                     <h2 class="card-header mb-4 text-base font-semibold">Tips & Tricks</h2>
                     <div class="card-base">
                         <div class="p-6 sm:p-8">
