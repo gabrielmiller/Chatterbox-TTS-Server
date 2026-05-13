@@ -249,7 +249,7 @@ templates = Jinja2Templates(directory=str(ui_static_path))
 
 
 # --- Main UI Route ---
-@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/chatterbox", response_class=HTMLResponse, include_in_schema=False)
 async def get_web_ui(request: Request):
     """Serves the main web interface (index.html)."""
     logger.info("Request received for main UI page ('/').")
