@@ -63,7 +63,7 @@
 
                             <div class="mb-5">
                                 <label for="text" class="label-base">Text to synthesize</label>
-                                <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                                <p class="hidden text-xs text-slate-500 dark:text-slate-400 mb-2">
                                     Enter the text you want to convert to speech. For audiobooks, you can paste long
                                     chapters.
                                 </p>
@@ -104,6 +104,8 @@
                                 Splitting is essential for longer texts like articles or audiobook chapters.
                                 Recommended chunk size: ~150-400 characters.
                             </p>
+
+                            <div id="audio-player-container" class="mt-8"></div>
 
                             <div class="mb-6">
                                 <label class="label-base mb-2">Voice Mode:</label>
@@ -153,7 +155,7 @@
 
                             <div id="clone-options" class="mb-6 hidden">
                                 <label for="clone-reference-select" class="label-base">Reference Audio File</label>
-                                <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                                <p class="hidden text-xs text-slate-500 dark:text-slate-400 mb-2">
                                     Select an uploaded <code class="code-inline">.wav</code> or <code
                                         class="code-inline">.mp3</code> file.
                                     For best results, use clean audio recordings.
@@ -233,7 +235,8 @@
                                             <input type="range" id="cfg-weight" name="cfg_weight" min="0.0" max="2.0"
                                                 step="0.01" value="0.5" class="slider-base">
                                         </div>
-                                        <div>
+					<div></div>
+					<div class="hidden">>
                                             <label for="speed-factor" class="label-base">
                                                 Speed Factor (<span id="speed-factor-value"
                                                     class="font-semibold tabular-nums">1.0</span>)
@@ -271,7 +274,7 @@
                                                 MP3 is recommended for smaller file sizes (e.g., audiobooks).
                                             </p>
                                         </div>
-                                        <div class="col-span-1 md:col-span-2 mt-4 flex items-center gap-4">
+                                        <div class="col-span-1 md:col-span-2 mt-4 flex items-center gap-4 hidden">
                                             <button id="save-gen-defaults-btn" type="button" class="btn-settings">Save
                                                 Generation Parameters</button>
                                             <span id="gen-defaults-status" class="text-xs hidden"></span>
@@ -280,7 +283,7 @@
                                 </details>
                             </div>
 
-                            <div class="mb-6">
+                            <div class="hidden mb-6">
                                 <details class="group" open> <!-- Server Config expanded by default -->
                                     <summary class="list-none flex cursor-pointer items-center group">
                                         <span
@@ -366,7 +369,7 @@
                             </div>
                         </div>
 
-                        <div class="card-footer">
+                        <div class="card-footer hidden">
                             <button id="reset-settings-btn" type="button" class="btn-settings">Reset All
                                 Settings</button>
                             <div class="text-xs text-slate-500 dark:text-slate-400 ml-2">
@@ -376,9 +379,7 @@
                     </form>
                 </div>
 
-                <div id="audio-player-container" class="mt-8"></div>
-
-                <div class="mt-10">
+                <div class="hidden mt-10">
                     <h2 class="card-header mb-4 text-base font-semibold">Tips & Tricks</h2>
                     <div class="card-base">
                         <div class="p-6 sm:p-8">
